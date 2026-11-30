@@ -1452,9 +1452,10 @@ func TestServiceHeartbeatFailoverDoesNotDrainBlockingScope(t *testing.T) {
 		t.Fatal("heartbeat failover started draining the blocking scope")
 	case <-time.After(50 * time.Millisecond):
 	}
+	// Reconnect follows the heartbeat deadline plus a jittered backoff of up to homeSubscriberRetryInitial.
 	select {
 	case <-secondSubscribe:
-	case <-time.After(time.Second):
+	case <-time.After(3 * homeSubscriberRetryInitial):
 		t.Fatal("new subscription did not start while the old scope remained active")
 	}
 	service.homeMu.Lock()
@@ -2405,7 +2406,7 @@ func serveSuccessChainHomeConnection(conn net.Conn, configMu *sync.Mutex, config
 				_, _ = io.WriteString(conn, "-ERR unavailable\r\n")
 				return
 			}
-			payload := "credential-concurrency:\n  lifecycle-config-revision: 1\n  cpa-heartbeat-timeout: 100ms\n  cpa-cancel-bound: 100ms\n"
+			payload := "credential-concurrency:\n  lifecycle-config-revision: 1\n  cpa-heartbeat-timeout: 500ms\n  cpa-cancel-bound: 100ms\n"
 			if _, errWrite := io.WriteString(conn, fmt.Sprintf("$%d\r\n%s\r\n", len(payload), payload)); errWrite != nil {
 				return
 			}
@@ -2422,11 +2423,7 @@ func serveSuccessChainHomeConnection(conn net.Conn, configMu *sync.Mutex, config
 					return
 				}
 				close(firstAck)
-				select {
-				case <-loseFirst:
-					<-stop
-				case <-stop:
-				}
+				serveRegistryTestHeartbeats(conn, loseFirst, stop)
 				return
 			}
 			close(finalSubscribe)
@@ -2438,7 +2435,7 @@ func serveSuccessChainHomeConnection(conn net.Conn, configMu *sync.Mutex, config
 			if _, errWrite := io.WriteString(conn, "*3\r\n$9\r\nsubscribe\r\n$6\r\nconfig\r\n:1\r\n"); errWrite != nil {
 				return
 			}
-			<-stop
+			serveRegistryTestHeartbeats(conn, nil, stop)
 			return
 		default:
 			if _, errWrite := io.WriteString(conn, "+OK\r\n"); errWrite != nil {
@@ -2607,7 +2604,7 @@ func serveRegistryTestHomeConnection(conn net.Conn, subscriptionMu *sync.Mutex, 
 				return
 			}
 		case len(args) >= 2 && strings.EqualFold(args[0], "GET") && args[1] == "config":
-			payload := "credential-concurrency:\n  lifecycle-config-revision: 1\n  cpa-heartbeat-timeout: 100ms\n  cpa-cancel-bound: 100ms\n"
+			payload := "credential-concurrency:\n  lifecycle-config-revision: 1\n  cpa-heartbeat-timeout: 500ms\n  cpa-cancel-bound: 100ms\n"
 			if _, errWrite := io.WriteString(conn, fmt.Sprintf("$%d\r\n%s\r\n", len(payload), payload)); errWrite != nil {
 				return
 			}
@@ -2625,13 +2622,8 @@ func serveRegistryTestHomeConnection(conn net.Conn, subscriptionMu *sync.Mutex, 
 					return
 				}
 				close(firstAck)
-				select {
-				case <-loseFirst:
-					<-stop
-					return
-				case <-stop:
-					return
-				}
+				serveRegistryTestHeartbeats(conn, loseFirst, stop)
+				return
 			}
 			secondSubscribeOnce.Do(func() { close(secondSubscribe) })
 			select {
@@ -2642,10 +2634,33 @@ func serveRegistryTestHomeConnection(conn net.Conn, subscriptionMu *sync.Mutex, 
 			if _, errWrite := io.WriteString(conn, "*3\r\n$9\r\nsubscribe\r\n$6\r\nconfig\r\n:1\r\n"); errWrite != nil {
 				return
 			}
-			<-stop
+			serveRegistryTestHeartbeats(conn, nil, stop)
 			return
 		default:
 			if _, errWrite := io.WriteString(conn, "+OK\r\n"); errWrite != nil {
+				return
+			}
+		}
+	}
+}
+
+// serveRegistryTestHeartbeats pushes Home heartbeat PONGs well inside the fake's 500ms
+// cpa-heartbeat-timeout, so a subscription lives until the test drops it. Once lost
+// closes it goes silent but keeps the connection open, so the client fails over
+// through its heartbeat deadline rather than a transport error. The same timeout
+// bounds the client's wait for a SUBSCRIBE ACK that a test is holding back.
+func serveRegistryTestHeartbeats(conn net.Conn, lost <-chan struct{}, stop <-chan struct{}) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-lost:
+			<-stop
+			return
+		case <-stop:
+			return
+		case <-ticker.C:
+			if _, errWrite := io.WriteString(conn, "*2\r\n$4\r\npong\r\n$0\r\n\r\n"); errWrite != nil {
 				return
 			}
 		}
