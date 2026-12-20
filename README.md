@@ -8,13 +8,15 @@ English | [中文](README_CN.md) | [日本語](README_JA.md)
 ## Fork policy: Codex subscription allowance only
 
 This fork never intentionally falls back from Codex subscription allowance to
-account credits. Before each Codex inference request, including streams,
-WebSocket turns, images and compaction, the server reads the account's current
-usage from OpenAI. It requires a verified Plus/Pro allowance and a verified zero
+account credits. The server checks usage with OpenAI before each Codex inference
+request, including streams, WebSocket turns, images, compaction and each round
+of a hosted video request. It requires a verified Plus/Pro allowance and a verified zero
 credit balance. Exhausted limits, missing or failed quota checks, spendable or
 unlimited credits, API keys, SIWC credentials, and custom billing endpoints are
 refused before inference. There is no configuration switch to disable this server
-policy. Another eligible credential may be selected by the normal router.
+policy. A failed check before inference applies to the whole account across
+models. The router can select another eligible credential. If a check fails
+after a video upload, the request stops to avoid replaying the upload.
 
 **An account with credits is blocked even while its subscription has allowance.**
 OpenAI does not document a per-request switch that guarantees no credit spending

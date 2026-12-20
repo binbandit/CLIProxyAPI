@@ -2,13 +2,13 @@ package helps
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/MoeForge/moego/ojson"
 	auth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -58,11 +58,11 @@ func TestCodexSubscriptionDecision(t *testing.T) {
 			t.Fatalf("accepted unknown usage %s", body)
 		}
 	}
-	var usage map[string]any
-	_ = json.Unmarshal([]byte(safeSubscription), &usage)
-	usage["additional_rate_limits"] = []any{map[string]any{"rate_limit": map[string]any{"allowed": false, "limit_reached": true}}}
-	body, _ := json.Marshal(usage)
-	if ValidateCodexSubscription(body, "account") == nil {
+	usage := ojson.NewDocString(safeSubscription)
+	if err := usage.SetRaw("additional_rate_limits", `[{"rate_limit":{"allowed":false,"limit_reached":true}}]`); err != nil {
+		t.Fatal(err)
+	}
+	if ValidateCodexSubscription(usage.Bytes(), "account") == nil {
 		t.Fatal("accepted exhausted additional limit")
 	}
 }

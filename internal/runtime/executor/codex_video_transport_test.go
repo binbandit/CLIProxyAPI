@@ -90,7 +90,7 @@ func (v *videoTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{Request: req, StatusCode: 200, Header: http.Header{"Content-Type": {mime}}, Body: io.NopCloser(strings.NewReader(result))}, nil
 }
 
-func executeVideoFixture(t *testing.T, v *videoTransport, cfg *config.Config, headers map[string]string, model string) (core.Response, error) {
+func executeVideoFixture(t *testing.T, v http.RoundTripper, exec auth.ProviderExecutor, headers map[string]string, model string) (core.Response, error) {
 	t.Helper()
 	ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", v)
 	ctx = codexvideo.WithFile(ctx, "file-control", []byte("control"))
@@ -98,14 +98,50 @@ func executeVideoFixture(t *testing.T, v *videoTransport, cfg *config.Config, he
 	input := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"server"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":"file-control"},{"type":"input_text","text":"What changed?"}]}]}`)
 	a.Metadata["headers"] = headers
 	auth.ApplyCustomHeadersFromMetadata(a)
-	return NewCodexExecutor(cfg).Execute(ctx, a, core.Request{Model: model, Payload: input}, core.Options{SourceFormat: translator.FormatOpenAIResponse, OriginalRequest: input, Headers: http.Header{"X-Workspace": {"other"}}})
+	return exec.Execute(ctx, a, core.Request{Model: model, Payload: input}, core.Options{SourceFormat: translator.FormatOpenAIResponse, OriginalRequest: input, Headers: http.Header{"X-Workspace": {"other"}}})
+}
+
+func TestVideoChecksSubscriptionBeforeEachInference(t *testing.T) {
+	for _, tc := range []struct {
+		name                                  string
+		creditsOnProbe, wantProbes, wantTurns int
+	}{
+		{"blocked before upload", 1, 1, 0},
+		{"credits added between turns", 2, 2, 1},
+		{"included allowance", 0, 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := new(videoTransport)
+			probes := 0
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/backend-api/wham/usage" {
+					return v.RoundTrip(r)
+				}
+				probes++
+				body := fmt.Sprintf(`{"account_id":"acct","plan_type":"pro","rate_limit":{"allowed":true,"limit_reached":false,"primary_window":{"used_percent":10}},"credits":{"has_credits":%t,"unlimited":false,"balance":0}}`, probes == tc.creditsOnProbe)
+				return &http.Response{Request: r, StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			_, err := executeVideoFixture(t, transport, NewSubscriptionOnlyCodexExecutor(&config.Config{}), nil, "gpt-6.3-astra")
+			if tc.creditsOnProbe > 0 {
+				status, ok := errors.AsType[core.StatusError](err)
+				if !ok || status.StatusCode() != http.StatusTooManyRequests {
+					t.Fatalf("expected subscription refusal, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if v.turns != tc.wantTurns || probes != tc.wantProbes || (tc.wantTurns == 0 && v.requests != 0) {
+				t.Fatalf("probes=%d turns=%d requests=%d", probes, v.turns, v.requests)
+			}
+		})
+	}
 }
 
 func TestVideoRejectsConflictingIdentityBeforeUpload(t *testing.T) {
 	for key, value := range map[string]string{"ChatGPT-Account-ID": "$X-Workspace", "Authorization": "Bearer other", "Host": "example.invalid"} {
 		t.Run(key, func(t *testing.T) {
 			v := new(videoTransport)
-			_, err := executeVideoFixture(t, v, &config.Config{}, map[string]string{key: value}, "gpt-6.3-astra")
+			_, err := executeVideoFixture(t, v, NewCodexExecutor(&config.Config{}), map[string]string{key: value}, "gpt-6.3-astra")
 			if !errors.Is(err, codexvideo.ErrUnsupported) || v.requests != 0 {
 				t.Fatalf("err=%v, requests=%d; want rejection before upload", err, v.requests)
 			}
@@ -133,7 +169,7 @@ func TestVideoFinalPayload(t *testing.T) {
 				models[0].Exist = []string{tc.replace}
 				cfg.Payload.Override = []config.PayloadRule{{Models: models, Params: map[string]any{tc.replace: "data:image/jpeg;base64,YQ=="}}}
 			}
-			_, err := executeVideoFixture(t, v, cfg, nil, "gpt-6.3-astra")
+			_, err := executeVideoFixture(t, v, NewCodexExecutor(cfg), nil, "gpt-6.3-astra")
 			stop, ok := errors.AsType[interface {
 				error
 				IsRequestStop() bool
@@ -154,7 +190,7 @@ func TestVideoUploadUsesFinalModel(t *testing.T) {
 			want = override
 			cfg.Payload.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: map[string]any{"model": override}}}
 		}
-		_, err := executeVideoFixture(t, v, cfg, map[string]string{"ChatGPT-Account-ID": "acct"}, "gpt-6.3-astra(high)")
+		_, err := executeVideoFixture(t, v, NewCodexExecutor(cfg), map[string]string{"ChatGPT-Account-ID": "acct"}, "gpt-6.3-astra(high)")
 		if err != nil || v.uploadModel != want || len(v.models) != 2 || v.models[0] != want || v.models[1] != want {
 			t.Fatalf("err=%v upload=%q models=%v want %q", err, v.uploadModel, v.models, want)
 		}
@@ -163,7 +199,7 @@ func TestVideoUploadUsesFinalModel(t *testing.T) {
 
 func TestVideoInferenceDoesNotRedirectFrames(t *testing.T) {
 	v := &videoTransport{redirect: true}
-	_, err := executeVideoFixture(t, v, &config.Config{}, nil, "gpt-6.3-astra")
+	_, err := executeVideoFixture(t, v, NewCodexExecutor(&config.Config{}), nil, "gpt-6.3-astra")
 	if err == nil || v.followedRedirect || v.turns != 2 {
 		t.Fatalf("err=%v requests=%d turns=%d; want no request after redirect", err, v.requests, v.turns)
 	}
@@ -171,7 +207,7 @@ func TestVideoInferenceDoesNotRedirectFrames(t *testing.T) {
 
 func TestVideoCodexTransport(t *testing.T) {
 	v := new(videoTransport)
-	resp, err := executeVideoFixture(t, v, &config.Config{}, nil, "gpt-6.3-astra")
+	resp, err := executeVideoFixture(t, v, NewCodexExecutor(&config.Config{}), nil, "gpt-6.3-astra")
 	if err != nil || v.turns != 2 || v.views != 1 || v.puts != 1 || ojson.GetBytes(resp.Payload, "usage.total_tokens").Int() != 50 {
 		t.Fatalf("%+v, err=%v body=%s", v, err, resp.Payload)
 	}

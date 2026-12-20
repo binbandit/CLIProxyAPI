@@ -2,17 +2,17 @@ package helps
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"math"
 	"math/big"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	auth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	log "github.com/sirupsen/logrus"
 )
 
 const CodexUsageURL = "https://chatgpt.com/backend-api/wham/usage"
@@ -23,6 +23,7 @@ type CodexSubscriptionError struct{ Reason string }
 
 func (e *CodexSubscriptionError) Error() string              { return "codex subscription-only: " + e.Reason }
 func (e *CodexSubscriptionError) StatusCode() int            { return http.StatusTooManyRequests }
+func (e *CodexSubscriptionError) IsCredentialScoped() bool   { return true }
 func (e *CodexSubscriptionError) RetryAfter() *time.Duration { d := time.Minute; return &d }
 
 func subscriptionDenied(reason string) error { return &CodexSubscriptionError{Reason: reason} }
@@ -55,8 +56,13 @@ func CheckCodexSubscription(ctx context.Context, cfg *config.Config, a *auth.Aut
 	if a == nil {
 		return subscriptionDenied("OAuth subscription credentials are required")
 	}
-	if strings.TrimSpace(a.Attributes["api_key"]) != "" {
+	if auth.IsExplicitAPIKeyAuth(a) || strings.TrimSpace(a.Attributes[auth.AttributeAPIKey]) != "" {
 		return subscriptionDenied("API-key billing is prohibited")
+	}
+	// A disabled routing flag must not mask an enabled SIWC flag in stored metadata.
+	storedSIWC, _ := auth.ParseCredentialBool(a.Metadata["use_siwc"])
+	if auth.IsCodexUseSIWC(a) || storedSIWC {
+		return subscriptionDenied("SIWC billing is not verified as subscription-only")
 	}
 	if base := strings.TrimRight(strings.TrimSpace(a.Attributes["base_url"]), "/"); base != "" && base != "https://chatgpt.com/backend-api/codex" {
 		return subscriptionDenied("custom billing endpoints are prohibited")
@@ -68,18 +74,6 @@ func CheckCodexSubscription(ctx context.Context, cfg *config.Config, a *auth.Aut
 			case "authorization", "chatgpt-account-id", "host":
 				return subscriptionDenied("credential header overrides are prohibited")
 			}
-		}
-	}
-	for _, value := range []any{a.Attributes["use_siwc"], a.Metadata["use_siwc"]} {
-		enabled := false
-		switch v := value.(type) {
-		case bool:
-			enabled = v
-		case string:
-			enabled, _ = strconv.ParseBool(strings.TrimSpace(v))
-		}
-		if enabled {
-			return subscriptionDenied("SIWC billing is not verified as subscription-only")
 		}
 	}
 	token, _ := a.Metadata["access_token"].(string)
@@ -104,7 +98,11 @@ func CheckCodexSubscription(ctx context.Context, cfg *config.Config, a *auth.Aut
 	if err != nil {
 		return subscriptionDenied("subscription allowance could not be verified; request blocked")
 	}
-	defer response.Body.Close()
+	defer func() {
+		if errClose := response.Body.Close(); errClose != nil {
+			log.WithError(errClose).Warn("codex: closing subscription usage response")
+		}
+	}()
 	if response.StatusCode != http.StatusOK {
 		return subscriptionDenied("subscription allowance check failed; request blocked")
 	}

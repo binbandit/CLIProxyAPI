@@ -44,9 +44,8 @@ func NewCodexWebsocketsExecutor(cfg *config.Config) *CodexWebsocketsExecutor {
 //
 // Otherwise, it uses the HTTP CodexExecutor implementation.
 type CodexAutoExecutor struct {
-	subscriptionOnly bool
-	httpExec         *CodexExecutor
-	wsExec           *CodexWebsocketsExecutor
+	httpExec *CodexExecutor
+	wsExec   *CodexWebsocketsExecutor
 }
 
 func NewCodexAutoExecutor(cfg *config.Config) *CodexAutoExecutor {
@@ -61,11 +60,13 @@ func NewCodexAutoExecutor(cfg *config.Config) *CodexAutoExecutor {
 // always use this constructor, including config reloads and credential updates.
 func NewSubscriptionOnlyCodexExecutor(cfg *config.Config) *CodexAutoExecutor {
 	e := NewCodexAutoExecutor(cfg)
-	e.subscriptionOnly = true
+	e.httpExec.subscriptionOnly = true
 	return e
 }
 
-func (e *CodexAutoExecutor) SubscriptionOnly() bool { return e != nil && e.subscriptionOnly }
+func (e *CodexAutoExecutor) SubscriptionOnly() bool {
+	return e != nil && e.httpExec != nil && e.httpExec.subscriptionOnly
+}
 
 func (e *CodexAutoExecutor) Identifier() string { return "codex" }
 

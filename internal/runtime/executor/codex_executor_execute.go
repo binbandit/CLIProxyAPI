@@ -132,7 +132,16 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return resp, codexvideo.ErrUnsupported
 	}
 	remote := codexvideo.Remote{Client: helps.NewUtlsHTTPClient(ctx, e.cfg, auth, 0), Token: token, AccountID: account}
+	firstTurn := true
 	payload, err := codexvideo.Run(ctx, req.Payload, remote, func(body []byte, video *codexvideo.Turn) ([]byte, error) {
+		// The auto executor checked the first turn before upload. Each follow-up
+		// after video_read is a separate inference on the same account.
+		if e.subscriptionOnly && !firstTurn {
+			if errCheck := helps.CheckCodexSubscription(ctx, e.cfg, auth); errCheck != nil {
+				return nil, errCheck
+			}
+		}
+		firstTurn = false
 		req.Payload, opts.OriginalRequest = body, body
 		turn, errTurn := e.executeTurn(ctx, auth, req, opts, video)
 		resp = turn

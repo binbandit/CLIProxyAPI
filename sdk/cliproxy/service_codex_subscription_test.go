@@ -61,6 +61,9 @@ func TestServiceCodexNeverSendsInferenceWithSpendableCredits(t *testing.T) {
 				ctx = exec.WithRequiredUpstreamWebsocket(ctx)
 			}
 			for _, reload := range []bool{false, true} {
+				if reload {
+					a.Attributes[coreauth.AttributeHTTPToWebsockets] = "true"
+				}
 				s.ensureExecutorsForAuthWithMode(a, reload)
 				e, _ := s.coreManager.Executor("codex")
 				request := exec.Request{Model: "gpt-5.4", Payload: []byte(`{"model":"gpt-5.4","input":"test"}`)}
@@ -101,17 +104,33 @@ func TestSubscriptionPolicyThroughPublicResponsesAPI(t *testing.T) {
 	for _, test := range []struct {
 		name, path      string
 		stream, credits bool
+		paidCredential  func(*coreauth.Auth)
 	}{
-		{"responses blocked", "/v1/responses", false, true},
-		{"stream blocked", "/v1/responses", true, true},
-		{"compact blocked", "/v1/responses/compact", false, true},
-		{"subscription allowed", "/v1/responses", false, false},
+		{name: "responses blocked", path: "/v1/responses", credits: true},
+		{name: "stream blocked", path: "/v1/responses", stream: true, credits: true},
+		{name: "compact blocked", path: "/v1/responses/compact", credits: true},
+		{name: "subscription allowed", path: "/v1/responses"},
+		{name: "explicit API key", path: "/v1/responses", paidCredential: func(a *coreauth.Auth) {
+			a.Metadata[coreauth.AttributeAuthKind] = coreauth.AuthKindAPIKey
+		}},
+		{name: "numeric SIWC flag", path: "/v1/responses", paidCredential: func(a *coreauth.Auth) {
+			a.Metadata["use_siwc"] = float64(1)
+		}},
+		{name: "conflicting SIWC flags", path: "/v1/responses", paidCredential: func(a *coreauth.Auth) {
+			a.Attributes = map[string]string{"use_siwc": "false"}
+			a.Metadata["use_siwc"] = true
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			model := "gpt-subscription-policy"
 			manager := coreauth.NewManager(nil, nil, nil)
 			s := &Service{cfg: &config.Config{}, coreManager: manager}
 			a := &coreauth.Auth{ID: "public-subscription-policy", Provider: "codex", Status: coreauth.StatusActive, Metadata: map[string]any{"access_token": "test-token", "account_id": "account"}}
+			wantProbes := 1
+			if test.paidCredential != nil {
+				test.paidCredential(a)
+				wantProbes = 0
+			}
 			if _, err := manager.Register(t.Context(), a); err != nil {
 				t.Fatal(err)
 			}
@@ -142,18 +161,24 @@ func TestSubscriptionPolicyThroughPublicResponsesAPI(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			recorder := httptest.NewRecorder()
 			router.ServeHTTP(recorder, req)
-			if test.credits {
+			if test.credits || test.paidCredential != nil {
 				if recorder.Code != 429 || !strings.Contains(recorder.Body.String(), "subscription-only") {
 					t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 				}
 				if inference != 0 {
 					t.Fatalf("sent %d paid-capable inference requests", inference)
 				}
+				if test.credits {
+					account, ok := manager.GetByID(a.ID)
+					if !ok || !account.Quota.Exceeded || account.Quota.Reason != "credential_quota" {
+						t.Fatal("spendable credits should block the account across models")
+					}
+				}
 			} else if recorder.Code != 200 || inference != 1 {
 				t.Fatalf("valid subscription failed: status=%d inference=%d body=%s", recorder.Code, inference, recorder.Body.String())
 			}
-			if probes != 1 {
-				t.Fatalf("probes=%d want 1", probes)
+			if probes != wantProbes {
+				t.Fatalf("probes=%d want %d", probes, wantProbes)
 			}
 		})
 	}
