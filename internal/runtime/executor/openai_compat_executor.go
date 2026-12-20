@@ -1430,6 +1430,7 @@ type statusErr struct {
 	streamTruncated              bool
 	transientRateLimit           bool
 	transientTransport           bool
+	zeroOutput                   bool
 	tosViolation                 bool
 	validationRequired           bool
 	tosPoolPaused                bool
@@ -1463,6 +1464,9 @@ func (e statusErr) LogDiagnostic() string { return e.diagnostic }
 // IsStreamTruncated marks a locally synthesized failure for an accepted
 // upstream stream that ended without its terminal frame.
 func (e statusErr) IsStreamTruncated() bool { return e.streamTruncated }
+
+// IsZeroOutputFailure distinguishes a failed generation from a client disconnect.
+func (e statusErr) IsZeroOutputFailure() bool { return e.zeroOutput }
 
 // IsTransientRateLimit marks a transient per-model capacity/admission 429
 // that must not be recorded as credential quota exhaustion.
@@ -1506,7 +1510,7 @@ func (e statusErr) ErrorCode() string {
 	if e.aicodeScopeMissing {
 		return cliproxyauth.ErrorCodeAntigravityAICodeScopeMissing
 	}
-	if e.transientTransport {
+	if e.transientTransport || e.zeroOutput {
 		return cliproxyauth.ErrorCodeTransientTransport
 	}
 	return ""
@@ -1517,9 +1521,9 @@ func (e statusErr) ErrorCode() string {
 // per-request rotation and failover without cooling healthy credentials.
 func newGeminiZeroOutputStatusErr(msg string) statusErr {
 	return statusErr{
-		code:               http.StatusBadGateway,
-		msg:                msg,
-		transientTransport: true,
+		code:       http.StatusBadGateway,
+		msg:        msg,
+		zeroOutput: true,
 	}
 }
 

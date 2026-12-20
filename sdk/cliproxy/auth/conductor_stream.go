@@ -3,18 +3,16 @@ package auth
 import (
 	"bytes"
 	"context"
-
 	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginwire"
-
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginwire"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
@@ -209,11 +207,6 @@ func readStreamBootstrap(ctx context.Context, ch <-chan cliproxyexecutor.StreamC
 	}
 }
 
-// shouldRecordCanceledUpstreamError reports whether an upstream error should
-// still be recorded when the request context was canceled while the executor
-// was returning: errors carrying RetryAfter, terminal TOS_VIOLATION responses,
-// and terminal revoked/invalid OAuth grant errors. Plain client cancellations
-// without these markers return false.
 func isCanceledTerminalGrantError(err error) bool {
 	if err == nil || codex.IsRefreshPreSendError(err) {
 		return false
@@ -262,6 +255,7 @@ func isConfirmedCanceledTerminalCredentialError(provider string, err error) bool
 		isCanceledTerminalGrantError(err)
 }
 
+// Preserve confirmed upstream failures when a client disconnects during delivery.
 func shouldRecordCanceledUpstreamError(provider string, err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
@@ -272,15 +266,17 @@ func shouldRecordCanceledUpstreamError(provider string, err error) bool {
 	if statusCodeFromError(err) == http.StatusTooManyRequests && isCredentialScopedError(err) {
 		return true
 	}
+	// A client can close on the translated SSE error before the executor sends
+	// its final error chunk. The generation still failed without usable output.
+	var failure interface{ IsZeroOutputFailure() bool }
+	if errors.As(err, &failure) && failure.IsZeroOutputFailure() {
+		return true
+	}
 	return isConfirmedCanceledTerminalCredentialError(provider, err)
 }
 
-// recordCanceledUpstreamCooldown keeps an upstream-confirmed cooldown or
-// terminal credential error (RetryAfter, 403 TOS_VIOLATION, or 401/400
-// invalid_grant) when the request context was canceled while the executor was
-// returning, for example because the downstream connection was closed in
-// response to the same upstream error. Plain client cancellations are not
-// recorded.
+// recordCanceledUpstreamCooldown records the upstream result with its original
+// classification so zero-output failures do not cool healthy credentials.
 func (m *Manager) recordCanceledUpstreamCooldown(ctx context.Context, auth *Auth, provider, resultModel, routeModel string, opts cliproxyexecutor.Options, err error, ephemeral bool, executionSeq uint64) {
 	m.recordCanceledUpstreamCooldownWithStateOnly(ctx, auth, provider, resultModel, routeModel, opts, err, ephemeral, executionSeq, false)
 }
