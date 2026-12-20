@@ -3,7 +3,6 @@ package executor
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
@@ -17,10 +16,11 @@ import (
 )
 
 func (e *CodexExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	ctx = e.withCodexExtraUserAgents(ctx)
 	ctx = helps.WithCodexCommentaryPolicy(ctx, e.cfg)
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
-	if _, errExpand := e.expandCodexResponsesCompaction(auth, &req, &opts, baseModel); errExpand != nil {
-		return cliproxyexecutor.Response{}, statusErr{code: http.StatusBadRequest, msg: errExpand.Error()}
+	if _, errExpand := e.expandCodexResponsesCompaction(ctx, auth, &req, &opts, baseModel); errExpand != nil {
+		return cliproxyexecutor.Response{}, compactionExpandError(errExpand)
 	}
 
 	from := opts.SourceFormat
@@ -30,9 +30,12 @@ func (e *CodexExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth
 	if err != nil {
 		return cliproxyexecutor.Response{}, err
 	}
-	originalTranslatedForPayload := append([]byte(nil), body...)
-	if len(opts.OriginalRequest) > 0 {
-		originalTranslatedForPayload, _, _ = helps.TranslateRequestWithAPIKeyModelCompatibilityAndUpdateIntentForExecutor(ctx, opts.Headers, e.cfg, e.Identifier(), from, to, baseModel, opts.OriginalRequest, false, helps.APIKeyModelIsCompat(req))
+	var originalTranslatedForPayload []byte
+	if helps.HasConfiguredPayloadRules(e.cfg) {
+		originalTranslatedForPayload = append([]byte(nil), body...)
+		if len(opts.OriginalRequest) > 0 {
+			originalTranslatedForPayload, _, _ = helps.TranslateRequestWithAPIKeyModelCompatibilityAndUpdateIntentForExecutor(ctx, opts.Headers, e.cfg, e.Identifier(), from, to, baseModel, opts.OriginalRequest, false, helps.APIKeyModelIsCompat(req))
+		}
 	}
 
 	doc := ojson.NewDoc(body)
@@ -50,7 +53,7 @@ func (e *CodexExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth
 	helps.SetBoolIfDifferentDoc(doc, "stream", false)
 	normalizeCodexInstructionsDoc(doc, helps.IsNativeCodexRequest(req.Payload, opts))
 
-	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslatedForPayload, req, opts))
+	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslatedForPayload, req, opts, auth))
 	helps.FinalizePayloadDoc(ctx, doc)
 	body = doc.Bytes()
 	enc, err := tokenizerForCodexModel(baseModel)
@@ -73,6 +76,9 @@ func tokenizerForCodexModel(model string) (tokenizer.Codec, error) {
 	switch {
 	case sanitized == "":
 		return tokenizer.Get(tokenizer.Cl100kBase)
+	case sanitized == "gpt-6", strings.HasPrefix(sanitized, "gpt-6."), strings.HasPrefix(sanitized, "gpt-6-"):
+		// Use o200k_base as an estimate until a GPT-6 tokenizer is known.
+		return tokenizer.Get(tokenizer.O200kBase)
 	case strings.HasPrefix(sanitized, "gpt-5"):
 		return tokenizer.ForModel(tokenizer.GPT5)
 	case strings.HasPrefix(sanitized, "gpt-4.1"):
