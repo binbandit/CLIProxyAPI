@@ -12,6 +12,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/higgsfield"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	log "github.com/sirupsen/logrus"
@@ -56,7 +57,7 @@ func StartServiceWithPluginHost(cfg *config.Config, configPath string, localPass
 		}))
 	}
 
-	service, err := builder.Build()
+	service, err := builder.WithHooks(recordHiggsfieldCredits(runCtx)).Build()
 	if err != nil {
 		log.Errorf("failed to build proxy service: %v", err)
 		return err
@@ -92,7 +93,7 @@ func StartServiceBackgroundWithPluginHost(cfg *config.Config, configPath string,
 	ctx, cancelFn := context.WithCancel(context.Background())
 	doneCh := make(chan struct{})
 
-	service, err := builder.Build()
+	service, err := builder.WithHooks(recordHiggsfieldCredits(ctx)).Build()
 	if err != nil {
 		log.Errorf("failed to build proxy service: %v", err)
 		close(doneCh)
@@ -107,6 +108,12 @@ func StartServiceBackgroundWithPluginHost(cfg *config.Config, configPath string,
 	}()
 
 	return cancelFn, doneCh
+}
+
+// recordHiggsfieldCredits starts the credit recorder once the service, and with it the KV
+// store that keeps the history, is up.
+func recordHiggsfieldCredits(ctx context.Context) cliproxy.Hooks {
+	return cliproxy.Hooks{OnAfterStart: func(*cliproxy.Service) { go higgsfield.Default.Run(ctx) }}
 }
 
 // WaitForCloudDeploy waits indefinitely for shutdown signals in cloud deploy mode
