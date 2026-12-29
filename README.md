@@ -10,7 +10,7 @@ English | [中文](README_CN.md) | [日本語](README_JA.md)
 This fork never intentionally falls back from Codex subscription allowance to
 account credits. The server checks usage with OpenAI before each Codex inference
 request, including streams, WebSocket turns, images, compaction and each round
-of a hosted video request. It requires a verified Plus/Pro allowance and a verified zero
+of a hosted video request. It requires a verified Plus, Pro or Pro Max allowance and a verified zero
 credit balance. Exhausted limits, missing or failed quota checks, spendable or
 unlimited credits, API keys, SIWC credentials, and custom billing endpoints are
 refused before inference. There is no configuration switch to disable this server
