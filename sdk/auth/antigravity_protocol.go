@@ -15,6 +15,11 @@ func AntigravityQuotaSummaryURLs() []string {
 	}
 }
 
+// ParseAntigravityQuotaSummary returns the quota groups of a retrieveUserQuotaSummary answer.
+func ParseAntigravityQuotaSummary(body []byte) []AICodeQuotaGroup {
+	return parseAICodeQuotaGroups(ojson.ParseBytes(body).Get("groups"))
+}
+
 // AntigravityRPCError retains structured upstream reasons and the original
 // status string for the exact PERMISSION_DENIED fallback.
 type AntigravityRPCError = antigravity.GoogleInBandRPCError

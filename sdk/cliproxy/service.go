@@ -187,6 +187,14 @@ type Service struct {
 	antigravitySuppressionOwner   atomic.Uint64
 }
 
+// CoreAuthManager returns the manager that holds the credentials and sends requests with them.
+func (s *Service) CoreAuthManager() *coreauth.Manager {
+	if s == nil {
+		return nil
+	}
+	return s.coreManager
+}
+
 // SetResultPolicy sets an execution result policy on the underlying core auth manager.
 func (s *Service) SetResultPolicy(policy coreauth.ResultPolicy) {
 	if s == nil || s.coreManager == nil {
