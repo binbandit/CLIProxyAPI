@@ -103,26 +103,34 @@ func executeVideoFixture(t *testing.T, v http.RoundTripper, exec auth.ProviderEx
 
 func TestVideoChecksSubscriptionBeforeEachInference(t *testing.T) {
 	for _, tc := range []struct {
-		name                                  string
-		creditsOnProbe, wantProbes, wantTurns int
+		name, lowAfter                  string
+		wantProbes, wantPuts, wantTurns int
 	}{
-		{"blocked before upload", 1, 1, 0},
-		{"credits added between turns", 2, 2, 1},
-		{"included allowance", 0, 2, 2},
+		{"blocked before upload", "start", 1, 0, 0},
+		{"allowance runs low during upload", "/backend-api/files/file_test/uploaded", 2, 1, 0},
+		{"allowance runs low between turns", "/backend-api/ps/mcp", 3, 1, 1},
+		{"included allowance", "", 3, 1, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := new(videoTransport)
 			probes := 0
+			used := 89
+			if tc.lowAfter == "start" {
+				used = 90
+			}
 			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path != "/backend-api/wham/usage" {
+					if r.URL.Path == tc.lowAfter {
+						used = 90
+					}
 					return v.RoundTrip(r)
 				}
 				probes++
-				body := fmt.Sprintf(`{"account_id":"acct","plan_type":"pro","rate_limit":{"allowed":true,"limit_reached":false,"primary_window":{"used_percent":10}},"credits":{"has_credits":%t,"unlimited":false,"balance":0}}`, probes == tc.creditsOnProbe)
+				body := fmt.Sprintf(`{"account_id":"acct","plan_type":"promax","rate_limit":{"allowed":true,"limit_reached":false,"primary_window":{"used_percent":%d,"limit_window_seconds":604800,"reset_at":1800000000}},"credits":{"has_credits":true,"unlimited":false,"balance":"20000"}}`, used)
 				return &http.Response{Request: r, StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})
 			_, err := executeVideoFixture(t, transport, NewSubscriptionOnlyCodexExecutor(&config.Config{}), nil, "gpt-6.3-astra")
-			if tc.creditsOnProbe > 0 {
+			if tc.lowAfter != "" {
 				status, ok := errors.AsType[core.StatusError](err)
 				if !ok || status.StatusCode() != http.StatusTooManyRequests {
 					t.Fatalf("expected subscription refusal, got %v", err)
@@ -130,8 +138,8 @@ func TestVideoChecksSubscriptionBeforeEachInference(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if v.turns != tc.wantTurns || probes != tc.wantProbes || (tc.wantTurns == 0 && v.requests != 0) {
-				t.Fatalf("probes=%d turns=%d requests=%d", probes, v.turns, v.requests)
+			if v.turns != tc.wantTurns || probes != tc.wantProbes || v.puts != tc.wantPuts {
+				t.Fatalf("probes=%d uploads=%d turns=%d", probes, v.puts, v.turns)
 			}
 		})
 	}

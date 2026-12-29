@@ -155,6 +155,11 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 		if len(unacknowledgedSteers) > 0 || automaticActive {
 			return false
 		}
+		// Let a running response finish first: the allowance check then counts its usage,
+		// and refusing the next one cannot cut it off.
+		if e.subscriptionCheck != nil && (responseActive || terminalDeliveryPending || len(pending) > 0) {
+			return false
+		}
 		for _, accepted := range acceptedSteers {
 			if accepted.successorID == "" && accepted.parent != waitingParent {
 				return false
@@ -172,6 +177,19 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			cancel()
 		}
 		fail := func(err error) { failWithClassification(err, false) }
+		// Follow-ups never return to dispatch, so each one that can start an inference
+		// must pass the allowance check itself, right before it is sent.
+		subscriptionAllowed := func() bool {
+			errCheck := e.checkSubscription(streamCtx, auth)
+			if errCheck == nil {
+				return true
+			}
+			// A socket that is already closing says nothing about the account.
+			if streamCtx.Err() == nil {
+				failWithClassification(errCheck, true)
+			}
+			return false
+		}
 		emitDuplexError := func(status int, errType, code, param, message, eventID string) bool {
 			errBody := map[string]string{
 				"type":    errType,
@@ -504,6 +522,9 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					clientBody:               snapshotDoc.Bytes(),
 					unconfiguredInstructions: strings.Clone(snapshotDoc.Get("instructions").Raw),
 				}
+				if !subscriptionAllowed() {
+					return false
+				}
 				metadataMu.Lock()
 				localCompactionDeliveredAny = false
 				metadataMu.Unlock()
@@ -616,6 +637,9 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				return false
 			}
 			payload = frameCodexWebsocketRequestBody(prepared.clientBody)
+			if !subscriptionAllowed() {
+				return false
+			}
 			metadataMu.Lock()
 			if len(pending) >= 16 {
 				metadataMu.Unlock()
@@ -779,6 +803,10 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 							return
 						}
 						continue
+					}
+					// An accepted steer makes upstream start a successor on its own.
+					if !subscriptionAllowed() {
+						return
 					}
 					metadataMu.Lock()
 					unacknowledgedSteers = append(unacknowledgedSteers, codexSteerSubmission{parent: parent, eventID: steerEventID})

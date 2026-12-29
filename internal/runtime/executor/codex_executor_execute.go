@@ -132,16 +132,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return resp, codexvideo.ErrUnsupported
 	}
 	remote := codexvideo.Remote{Client: helps.NewUtlsHTTPClient(ctx, e.cfg, auth, 0), Token: token, AccountID: account}
-	firstTurn := true
 	payload, err := codexvideo.Run(ctx, req.Payload, remote, func(body []byte, video *codexvideo.Turn) ([]byte, error) {
-		// The auto executor checked the first turn before upload. Each follow-up
-		// after video_read is a separate inference on the same account.
-		if e.subscriptionOnly && !firstTurn {
-			if errCheck := helps.CheckCodexSubscription(ctx, e.cfg, auth); errCheck != nil {
-				return nil, errCheck
-			}
-		}
-		firstTurn = false
 		req.Payload, opts.OriginalRequest = body, body
 		turn, errTurn := e.executeTurn(ctx, auth, req, opts, video)
 		resp = turn
@@ -314,6 +305,11 @@ func (e *CodexExecutor) executeTurn(ctx context.Context, auth *cliproxyauth.Auth
 		}
 		if errPrepare := video.Prepare(ctx, doc); errPrepare != nil {
 			return resp, errPrepare
+		}
+		// Dispatch checked before the upload, which can take minutes, and later turns
+		// never return to dispatch. Check again now that the request is ready to send.
+		if errCheck := e.checkSubscription(ctx, auth); errCheck != nil {
+			return resp, errCheck
 		}
 		// The uncompressed retry clones the verified headers. Do not reapply overrides.
 		prepareHeaders = nil

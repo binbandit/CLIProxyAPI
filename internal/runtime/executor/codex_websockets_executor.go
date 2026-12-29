@@ -60,12 +60,14 @@ func NewCodexAutoExecutor(cfg *config.Config) *CodexAutoExecutor {
 // always use this constructor, including config reloads and credential updates.
 func NewSubscriptionOnlyCodexExecutor(cfg *config.Config) *CodexAutoExecutor {
 	e := NewCodexAutoExecutor(cfg)
-	e.httpExec.subscriptionOnly = true
+	// Both transports need it: a duplex socket starts inferences after dispatch.
+	e.httpExec.subscriptionCheck = helps.CheckCodexSubscription
+	e.wsExec.subscriptionCheck = helps.CheckCodexSubscription
 	return e
 }
 
 func (e *CodexAutoExecutor) SubscriptionOnly() bool {
-	return e != nil && e.httpExec != nil && e.httpExec.subscriptionOnly
+	return e != nil && e.httpExec != nil && e.httpExec.subscriptionCheck != nil
 }
 
 func (e *CodexAutoExecutor) Identifier() string { return "codex" }
@@ -97,7 +99,7 @@ func (e *CodexAutoExecutor) HttpRequest(ctx context.Context, auth *cliproxyauth.
 
 func (e *CodexAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
 	if e.SubscriptionOnly() {
-		if err := helps.CheckCodexSubscription(ctx, e.httpExec.cfg, auth); err != nil {
+		if err := e.httpExec.checkSubscription(ctx, auth); err != nil {
 			return cliproxyexecutor.Response{}, err
 		}
 	}
@@ -115,7 +117,7 @@ func (e *CodexAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 
 func (e *CodexAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
 	if e.SubscriptionOnly() {
-		if err := helps.CheckCodexSubscription(ctx, e.httpExec.cfg, auth); err != nil {
+		if err := e.httpExec.checkSubscription(ctx, auth); err != nil {
 			return nil, err
 		}
 	}
