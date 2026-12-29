@@ -22,8 +22,17 @@ type subscriptionRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f subscriptionRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// subscriptionUsage reports a Pro Max account the way OpenAI does.
+func subscriptionUsage(account string, usedPercent int, credits bool) string {
+	balance := "0"
+	if credits {
+		balance = "12345.6700000000"
+	}
+	return fmt.Sprintf(`{"account_id":%q,"plan_type":"promax","rate_limit":{"allowed":true,"limit_reached":false,"primary_window":{"used_percent":%d,"limit_window_seconds":604800,"reset_at":1800000000},"secondary_window":null},"credits":{"has_credits":%t,"unlimited":false,"balance":%q}}`, account, usedPercent, credits, balance)
+}
+
 // Exercise the executor actually installed by the service, including after reload.
-func TestServiceCodexNeverSendsInferenceWithSpendableCredits(t *testing.T) {
+func TestServiceCodexNeverSendsInferenceThatCouldSpendCredits(t *testing.T) {
 	for _, test := range []struct {
 		name                      string
 		stream, websocket, replay bool
@@ -48,7 +57,7 @@ func TestServiceCodexNeverSendsInferenceWithSpendableCredits(t *testing.T) {
 				body := "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test\",\"output\":[]}}\n\n"
 				if r.URL.Path == "/backend-api/wham/usage" {
 					probes++
-					body = `{"account_id":"test-account","plan_type":"pro","rate_limit":{"allowed":true,"limit_reached":false,"primary_window":{"used_percent":0}},"credits":{"has_credits":true,"unlimited":false,"balance":"20000"}}`
+					body = subscriptionUsage("test-account", 90, true)
 				} else {
 					inference++
 				}
@@ -84,7 +93,7 @@ func TestServiceCodexNeverSendsInferenceWithSpendableCredits(t *testing.T) {
 				}
 			}
 			if inference != 0 {
-				t.Errorf("sent %d billable requests despite spendable credits", inference)
+				t.Errorf("sent %d requests that could spend credits", inference)
 			}
 			if probes != 2 {
 				t.Errorf("quota probes=%d, want a fresh probe on each attempt", probes)
@@ -104,12 +113,16 @@ func TestSubscriptionPolicyThroughPublicResponsesAPI(t *testing.T) {
 	for _, test := range []struct {
 		name, path      string
 		stream, credits bool
+		usedPercent     int
+		blocked         bool
 		paidCredential  func(*coreauth.Auth)
 	}{
-		{name: "responses blocked", path: "/v1/responses", credits: true},
-		{name: "stream blocked", path: "/v1/responses", stream: true, credits: true},
-		{name: "compact blocked", path: "/v1/responses/compact", credits: true},
-		{name: "subscription allowed", path: "/v1/responses"},
+		{name: "responses blocked", path: "/v1/responses", credits: true, usedPercent: 90, blocked: true},
+		{name: "stream blocked", path: "/v1/responses", stream: true, credits: true, usedPercent: 90, blocked: true},
+		{name: "compact blocked", path: "/v1/responses/compact", credits: true, usedPercent: 90, blocked: true},
+		{name: "subscription allowed", path: "/v1/responses", usedPercent: 99},
+		{name: "allowance left beside credits", path: "/v1/responses", credits: true, usedPercent: 89},
+		{name: "stream allowance left beside credits", path: "/v1/responses", stream: true, credits: true, usedPercent: 89},
 		{name: "explicit API key", path: "/v1/responses", paidCredential: func(a *coreauth.Auth) {
 			a.Metadata[coreauth.AttributeAuthKind] = coreauth.AuthKindAPIKey
 		}},
@@ -125,7 +138,7 @@ func TestSubscriptionPolicyThroughPublicResponsesAPI(t *testing.T) {
 			model := "gpt-subscription-policy"
 			manager := coreauth.NewManager(nil, nil, nil)
 			s := &Service{cfg: &config.Config{}, coreManager: manager}
-			a := &coreauth.Auth{ID: "public-subscription-policy", Provider: "codex", Status: coreauth.StatusActive, Metadata: map[string]any{"access_token": "test-token", "account_id": "account"}}
+			a := &coreauth.Auth{ID: "public-subscription-policy", Provider: "codex", Status: coreauth.StatusActive, Metadata: map[string]any{"access_token": "test-token", "account_id": t.Name()}}
 			wantProbes := 1
 			if test.paidCredential != nil {
 				test.paidCredential(a)
@@ -142,11 +155,7 @@ func TestSubscriptionPolicyThroughPublicResponsesAPI(t *testing.T) {
 				var body string
 				if r.URL.Path == "/backend-api/wham/usage" {
 					probes++
-					balance := "0"
-					if test.credits {
-						balance = "20000"
-					}
-					body = fmt.Sprintf(`{"account_id":"account","plan_type":"pro","rate_limit":{"allowed":true,"limit_reached":false,"primary_window":{"used_percent":0}},"credits":{"has_credits":%t,"unlimited":false,"balance":"%s"}}`, test.credits, balance)
+					body = subscriptionUsage(t.Name(), test.usedPercent, test.credits)
 				} else {
 					inference++
 					body = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test\",\"object\":\"response\",\"status\":\"completed\",\"output\":[]}}\n\n"
@@ -161,17 +170,17 @@ func TestSubscriptionPolicyThroughPublicResponsesAPI(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			recorder := httptest.NewRecorder()
 			router.ServeHTTP(recorder, req)
-			if test.credits || test.paidCredential != nil {
+			if test.blocked || test.paidCredential != nil {
 				if recorder.Code != 429 || !strings.Contains(recorder.Body.String(), "subscription-only") {
 					t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 				}
 				if inference != 0 {
 					t.Fatalf("sent %d paid-capable inference requests", inference)
 				}
-				if test.credits {
+				if test.blocked {
 					account, ok := manager.GetByID(a.ID)
 					if !ok || !account.Quota.Exceeded || account.Quota.Reason != "credential_quota" {
-						t.Fatal("spendable credits should block the account across models")
+						t.Fatal("an allowance at its reserve should block the account across models")
 					}
 				}
 			} else if recorder.Code != 200 || inference != 1 {
