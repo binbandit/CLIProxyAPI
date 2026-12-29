@@ -144,7 +144,7 @@ func ValidateCodexSubscription(body []byte, account string) error {
 		return subscriptionDenied("subscription identity or usage response is unverified")
 	}
 	switch usage.Plan {
-	case "plus", "pro", "pro_max":
+	case "plus", "pro", "promax", "pro_max":
 	default:
 		return subscriptionDenied("an included Plus, Pro or Pro Max subscription allowance is required")
 	}
