@@ -22,7 +22,7 @@ func TestCodexSubscriptionDecision(t *testing.T) {
 		{"included allowance", "", "", true},
 		{"numeric zero", `"balance":"0"`, `"balance":0`, true},
 		{"plus", `"pro"`, `"plus"`, true},
-		{"pro max", `"pro"`, `"pro_max"`, true},
+		{"pro max", `"pro"`, `"promax"`, true},
 		{"unknown pro plan", `"pro"`, `"pro_other"`, false},
 		{"spendable credits", `"has_credits":false`, `"has_credits":true`, false},
 		{"unlimited credits", `"unlimited":false`, `"unlimited":true`, false},
