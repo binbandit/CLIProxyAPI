@@ -4164,6 +4164,8 @@ func TestServerResponsesWebsocketReauthorizesEachTurn(t *testing.T) {
 
 func testServerResponsesWebsocketReauthorizesEachTurn(t *testing.T, requestLog bool) {
 	t.Helper()
+	// Keep the request logs in the test's auth directory, where they are inspected below.
+	t.Setenv("WRITABLE_PATH", "")
 	server := newTestServerWithConfig(t, &proxyconfig.Config{
 		SDKConfig: sdkconfig.SDKConfig{RequestLog: requestLog},
 	})
