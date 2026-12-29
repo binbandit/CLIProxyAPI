@@ -143,8 +143,10 @@ func ValidateCodexSubscription(body []byte, account string) error {
 	if json.Unmarshal(body, &usage) != nil || usage.Account != account || account == "" {
 		return subscriptionDenied("subscription identity or usage response is unverified")
 	}
-	if usage.Plan != "plus" && usage.Plan != "pro" {
-		return subscriptionDenied("an included Plus or Pro subscription allowance is required")
+	switch usage.Plan {
+	case "plus", "pro", "pro_max":
+	default:
+		return subscriptionDenied("an included Plus, Pro or Pro Max subscription allowance is required")
 	}
 	c := usage.Credits
 	if c == nil || c.HasCredits == nil || c.Unlimited == nil {
